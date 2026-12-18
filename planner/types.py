@@ -19,3 +19,10 @@ class Station:
 class Route:
     points: list[tuple[float, float]]  # (lat, lon) along the road
     distance_miles: float  # road distance reported by the router
+
+
+@dataclass(frozen=True, slots=True)
+class RouteStation:
+    station: Station
+    mile: float  # distance along the route to the point closest to the station
+    detour_miles: float  # straight-line distance from the route to the station
