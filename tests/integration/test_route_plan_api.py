@@ -137,7 +137,7 @@ def test_router_down_is_502(world):
 def test_invalid_location_message(world):
     response = post({"start": "Dallas, TX", "finish": 42})
     assert response.json() == {
-        "finish": ['Expected "City, ST" or {"lat": <number>, "lon": <number>}.']
+        "finish": ['Expected "City, ST", "lat,lon" or {"lat": <number>, "lon": <number>}.']
     }
 
 
@@ -153,3 +153,39 @@ def test_repeat_request_reuses_cached_route(world):
     assert (first["meta"]["routing_calls"], first["meta"]["cache_hit"]) == (1, False)
     assert (second["meta"]["routing_calls"], second["meta"]["cache_hit"]) == (0, True)
     assert second["route"] == first["route"]
+
+
+@responses.activate
+def test_map_page_reuses_the_cached_route(world):
+    add_station(1, 300, "3.0")
+    add_station(2, 600, "3.0")
+    responses.get(OSRM_URL, json=FIXTURE)
+    map_url = post({"start": "Dallas, TX", "finish": "Chicago, IL"}).json()["map_url"]
+    assert (
+        map_url
+        == "/api/v1/route-plan/map/?start=Dallas%2C+TX&finish=Chicago%2C+IL&start_fuel_level=1.0"
+    )
+
+    page = APIClient().get(map_url)
+
+    assert page.status_code == 200
+    assert len(responses.calls) == 1  # the map cost no routing call
+    assert b'id="plan"' in page.content and b"leaflet" in page.content
+
+
+@responses.activate
+def test_map_url_carries_coordinates(world):
+    add_station(1, 300, "3.0")
+    add_station(2, 600, "3.0")
+    responses.get(OSRM_URL, json=FIXTURE)
+    body = {"start": {"lat": 32.79, "lon": -96.77}, "finish": "Chicago, IL"}
+    map_url = post(body).json()["map_url"]
+    assert "start=32.79%2C-96.77" in map_url
+    assert APIClient().get(map_url).status_code == 200
+
+
+def test_map_page_shows_errors(world):
+    page = APIClient().get("/api/v1/route-plan/map/?start=Atlantis%2C+TX&finish=Chicago%2C+IL")
+    assert page.status_code == 400
+    assert b"Unknown city" in page.content
+    assert APIClient().get("/api/v1/route-plan/map/?start=Dallas%2C+TX").status_code == 400

@@ -1,12 +1,34 @@
+from urllib.parse import urlencode
+
+from django.shortcuts import render
+from django.urls import reverse
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from api.serializers import RoutePlanRequest
+from api.serializers import RoutePlanRequest, location_param
 from api.services import plan_route
 from planner.optimizer import InfeasibleRoute
 from routing.geocode import GeocodingUnavailable, LocationError
 from routing.osrm import RouteNotFound, RoutingError
+
+
+def _plan(data: dict) -> tuple[int, dict]:
+    """Run the planner on validated input; map domain errors to a status and body."""
+    try:
+        return status.HTTP_200_OK, plan_route(**data)
+    except LocationError as exc:
+        return status.HTTP_400_BAD_REQUEST, {"detail": str(exc)}
+    except InfeasibleRoute as exc:
+        return status.HTTP_422_UNPROCESSABLE_ENTITY, {
+            "detail": str(exc),
+            "gap_from_mile": round(exc.from_mile, 1),
+            "gap_to_mile": round(exc.to_mile, 1),
+        }
+    except RouteNotFound as exc:
+        return status.HTTP_422_UNPROCESSABLE_ENTITY, {"detail": str(exc)}
+    except (RoutingError, GeocodingUnavailable) as exc:
+        return status.HTTP_502_BAD_GATEWAY, {"detail": str(exc)}
 
 
 class RoutePlanView(APIView):
@@ -15,20 +37,25 @@ class RoutePlanView(APIView):
     def post(self, request):
         body = RoutePlanRequest(data=request.data)
         body.is_valid(raise_exception=True)
-        try:
-            return Response(plan_route(**body.validated_data))
-        except LocationError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        except InfeasibleRoute as exc:
-            return Response(
-                {
-                    "detail": str(exc),
-                    "gap_from_mile": round(exc.from_mile, 1),
-                    "gap_to_mile": round(exc.to_mile, 1),
-                },
-                status=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            )
-        except RouteNotFound as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
-        except (RoutingError, GeocodingUnavailable) as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        code, result = _plan(body.validated_data)
+        if code == status.HTTP_200_OK:
+            query = {
+                "start": location_param(body.validated_data["start"]),
+                "finish": location_param(body.validated_data["finish"]),
+                "start_fuel_level": body.validated_data["start_fuel_level"],
+            }
+            result["map_url"] = f"{reverse('route-map')}?{urlencode(query)}"
+        return Response(result, status=code)
+
+
+def route_map(request):
+    """HTML map of the same plan. Shares the route cache, so opening it after the JSON
+    call costs no routing call."""
+    body = RoutePlanRequest(data=request.GET.dict())
+    if not body.is_valid():
+        errors = "; ".join(f"{field}: {' '.join(msgs)}" for field, msgs in body.errors.items())
+        return render(request, "api/map.html", {"error": errors}, status=400)
+    code, result = _plan(body.validated_data)
+    if code != status.HTTP_200_OK:
+        return render(request, "api/map.html", {"error": result["detail"]}, status=code)
+    return render(request, "api/map.html", {"plan": result})

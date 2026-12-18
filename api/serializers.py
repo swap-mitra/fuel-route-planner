@@ -1,15 +1,22 @@
+import re
+
 from rest_framework import serializers
+
+_COORDS = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$")
 
 
 class LocationField(serializers.Field):
-    """A "City, ST" string or a {"lat": .., "lon": ..} object."""
+    """A "City, ST" string, a "lat,lon" string, or a {"lat": .., "lon": ..} object."""
 
     default_error_messages = {
-        "invalid": 'Expected "City, ST" or {{"lat": <number>, "lon": <number>}}.',
+        "invalid": 'Expected "City, ST", "lat,lon" or {{"lat": <number>, "lon": <number>}}.',
     }
 
     def to_internal_value(self, data):
         if isinstance(data, str) and data.strip():
+            coords = _COORDS.match(data)
+            if coords:
+                return {"lat": float(coords[1]), "lon": float(coords[2])}
             return data.strip()
         if isinstance(data, dict) and set(data) == {"lat", "lon"}:
             values = data["lat"], data["lon"]
@@ -19,6 +26,11 @@ class LocationField(serializers.Field):
 
     def to_representation(self, value):
         return value
+
+
+def location_param(value: str | dict) -> str:
+    """The query-string form of a validated location, for links to the map page."""
+    return f"{value['lat']},{value['lon']}" if isinstance(value, dict) else value
 
 
 class RoutePlanRequest(serializers.Serializer):
