@@ -3,6 +3,7 @@
 import time
 
 from django.conf import settings
+from django.core.cache import cache
 
 from planner import optimizer
 from planner.corridor import match
@@ -22,20 +23,32 @@ def plan_route(start, finish, start_fuel_level: float) -> dict:
     s_lat, s_lon, s_net = resolve(start)
     f_lat, f_lon, f_net = resolve(finish)
 
-    routing_began = time.perf_counter()
-    route = get_route((s_lat, s_lon), (f_lat, f_lon))
-    routing_ms = (time.perf_counter() - routing_began) * 1000
+    # The route and its nearby stations are cached, not the plan, so every
+    # start_fuel_level reuses one routing call. Stations only change on re-import,
+    # which needs a restart anyway (see stations.index).
+    key = f"route:{s_lat:.4f},{s_lon:.4f}:{f_lat:.4f},{f_lon:.4f}"
+    routing_ms = 0.0
+    cached = cache.get(key)
+    cache_hit = cached is not None
+    if not cache_hit:
+        routing_began = time.perf_counter()
+        route = get_route((s_lat, s_lon), (f_lat, f_lon))
+        routing_ms = (time.perf_counter() - routing_began) * 1000
+        points, markers = thin(route.points, settings.ROUTE_SPACING_MILES)
+        # Markers come from the geometry; scale them to the router's road distance so
+        # the last station and the finish line up.
+        scale = route.distance_miles / markers[-1] if markers[-1] else 1.0
+        markers = [m * scale for m in markers]
+        nearby = match(
+            station_index(), points, markers, settings.CORRIDOR_MILES, settings.ROUTE_SPACING_MILES
+        )
+        cached = (points, route.distance_miles, nearby)
+        cache.set(key, cached)
+    points, distance, nearby = cached
 
-    spacing = settings.ROUTE_SPACING_MILES
-    points, markers = thin(route.points, spacing)
-    # Markers come from the geometry; scale them to the router's road distance so the
-    # last station and the finish line up.
-    scale = route.distance_miles / markers[-1] if markers[-1] else 1.0
-    markers = [m * scale for m in markers]
-    nearby = match(station_index(), points, markers, settings.CORRIDOR_MILES, spacing)
     plan = optimizer.plan(
         nearby,
-        route.distance_miles,
+        distance,
         settings.VEHICLE_RANGE_MILES,
         settings.VEHICLE_MPG,
         start_fuel_level,
@@ -56,7 +69,7 @@ def plan_route(start, finish, start_fuel_level: float) -> dict:
             "corridor_miles": settings.CORRIDOR_MILES,
             "stop_cost_usd": settings.FUEL_STOP_COST,
         },
-        "total_distance_miles": round(route.distance_miles, 1),
+        "total_distance_miles": round(distance, 1),
         "total_gallons": round(plan.total_gallons, 2),
         "total_fuel_cost": round(plan.total_cost, 2),
         "fuel_stops": [
@@ -85,7 +98,8 @@ def plan_route(start, finish, start_fuel_level: float) -> dict:
             },
         },
         "meta": {
-            "routing_calls": 1,
+            "routing_calls": 0 if cache_hit else 1,
+            "cache_hit": cache_hit,
             "geocoding_calls": s_net + f_net,
             "stations_in_corridor": len(nearby),
             "routing_ms": round(routing_ms),

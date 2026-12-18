@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 import responses
+from django.core.cache import cache
 from rest_framework.test import APIClient
 
 from planner.geo import thin
@@ -48,8 +49,10 @@ def world(db, monkeypatch):
     ]:
         City.objects.create(name=name, key=key, state=state, lat=lat, lon=lon, source="gazetteer")
     station_index.cache_clear()
+    cache.clear()
     yield
     station_index.cache_clear()
+    cache.clear()
 
 
 def post(body):
@@ -136,3 +139,17 @@ def test_invalid_location_message(world):
     assert response.json() == {
         "finish": ['Expected "City, ST" or {"lat": <number>, "lon": <number>}.']
     }
+
+
+@responses.activate
+def test_repeat_request_reuses_cached_route(world):
+    add_station(1, 300, "3.0")
+    add_station(2, 600, "3.0")
+    responses.get(OSRM_URL, json=FIXTURE)
+    first = post({"start": "Dallas, TX", "finish": "Chicago, IL"}).json()
+    # A different starting tank still reuses the route.
+    second = post({"start": "Dallas, TX", "finish": "Chicago, IL", "start_fuel_level": 0.8}).json()
+    assert len(responses.calls) == 1
+    assert (first["meta"]["routing_calls"], first["meta"]["cache_hit"]) == (1, False)
+    assert (second["meta"]["routing_calls"], second["meta"]["cache_hit"]) == (0, True)
+    assert second["route"] == first["route"]

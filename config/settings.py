@@ -145,3 +145,13 @@ ROUTE_SPACING_MILES = 0.5  # route points kept this far apart; the line stays th
 # Planning cost of one fuel stop in USD (driver time), so the plan skips top-ups that
 # save less than this. Not part of the reported fuel cost.
 FUEL_STOP_COST = 5.0
+
+# Routes from OSRM, keyed by rounded start and finish. In-process memory by default;
+# point this at Redis to share across worker processes.
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "TIMEOUT": 24 * 60 * 60,
+        "OPTIONS": {"MAX_ENTRIES": 1000},
+    }
+}
