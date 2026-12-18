@@ -466,7 +466,47 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "",
+                  "// Postman's Preview tab does not run scripts, so the Leaflet map is drawn here instead,",
+                  "// from the plan the page embeds for its own script.",
+                  "const found = pm.response.text().match(/<script id=\"plan\" type=\"application\\/json\">([\\s\\S]*?)<\\/script>/);",
+                  "if (found) {",
+                  "  pm.visualizer.set(`",
+                  "<link rel=\"stylesheet\" href=\"https://unpkg.com/leaflet@1.9.4/dist/leaflet.css\">",
+                  "<script src=\"https://unpkg.com/leaflet@1.9.4/dist/leaflet.js\"></script>",
+                  "<style>",
+                  "  body { margin: 0; font: 13px system-ui, sans-serif; }",
+                  "  #map { height: 520px; }",
+                  "  .pin { width: 24px; height: 24px; border-radius: 50%; border: 2px solid #fff; color: #fff;",
+                  "         display: grid; place-items: center; font-weight: 700; box-shadow: 0 1px 3px rgba(0,0,0,.4); }",
+                  "</style>",
+                  "<div id=\"map\"></div>",
+                  "<script>",
+                  "  pm.getData((err, data) => {",
+                  "    const plan = JSON.parse(data.plan);",
+                  "    const map = L.map(\"map\");",
+                  "    L.tileLayer(\"https://tile.openstreetmap.org/{z}/{x}/{y}.png\", {",
+                  "      attribution: \"&copy; OpenStreetMap contributors\",",
+                  "    }).addTo(map);",
+                  "    const line = L.geoJSON(plan.route, { style: { color: \"#2457c5\", weight: 4 } }).addTo(map);",
+                  "    map.fitBounds(line.getBounds(), { padding: [20, 20] });",
+                  "    const pin = (text, color, lat, lon, title) => {",
+                  "      const el = document.createElement(\"div\");",
+                  "      el.className = \"pin\";",
+                  "      el.style.background = color;",
+                  "      el.textContent = text;",
+                  "      L.marker([lat, lon], { icon: L.divIcon({ className: \"\", html: el, iconSize: [24, 24], iconAnchor: [12, 12] }) })",
+                  "        .bindTooltip(title).addTo(map);",
+                  "    };",
+                  "    pin(\"A\", \"#2b8a3e\", plan.start.lat, plan.start.lon, \"Start\");",
+                  "    pin(\"B\", \"#1c2430\", plan.finish.lat, plan.finish.lon, \"Finish\");",
+                  "    plan.fuel_stops.forEach((s, i) => pin(String(i + 1), \"#d9480f\", s.lat, s.lon,",
+                  "      s.name + \", \" + s.city + \", \" + s.state + \": $\" + s.price_per_gallon.toFixed(3) + \"/gal, \" +",
+                  "      s.gallons_purchased.toFixed(1) + \" gal\"));",
+                  "  });",
+                  "</script>`, { plan: found[1] });",
+                  "}"
                 ]
               }
             }
@@ -496,7 +536,7 @@
                 }
               ]
             },
-            "description": "HTML Leaflet map of the plan. Open it in a browser (Postman's preview does not run the map's scripts). Reuses the cached route."
+            "description": "HTML map of the plan, reusing the cached route. Postman's Preview shows the summary but does not run scripts, so the map itself is in the **Visualize** tab (or open the URL in a browser)."
           }
         }
       ]
