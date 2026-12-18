@@ -1,0 +1,9 @@
+.git
+.venv
+**/__pycache__
+db.sqlite3
+.env
+tests
+postman
+AGENTS.md
+CLAUDE.md
