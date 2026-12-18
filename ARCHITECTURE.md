@@ -14,9 +14,10 @@ flowchart LR
     subgraph Offline, one time
         CSV[fuel-prices CSV] --> Import[load_fuel_stations command]
         GAZ[US Census Gazetteer] --> Import
+        NC[Committed Nominatim cache] --> Import
         Import --> DB[(SQLite)]
     end
-    DB -->|loaded at startup| API
+    DB -->|loaded on first use| API
 ```
 
 ## 2. Request flow
@@ -52,16 +53,18 @@ sequenceDiagram
 ## 3. Project layout
 
 ```text
-fuel-route-planner/
+.                               # repo root
 ├── config/                     # Django project
 │   ├── settings.py             # env-driven: OSRM_BASE_URL, CORRIDOR_MILES, CACHE
 │   └── urls.py
 ├── stations/                   # data app
 │   ├── models.py               # City, FuelStation
 │   ├── management/commands/
-│   │   └── load_fuel_stations.py   # CSV import, Canada filter, dedupe, geocode
-│   ├── fixtures/stations.json  # committed, pre-geocoded
-│   └── apps.py                 # ready(): build in-memory StationIndex
+│   │   ├── load_cities.py          # Census gazetteer into City
+│   │   └── load_fuel_stations.py   # CSV import, US filter, dedupe, geocode
+│   ├── data/                   # committed gazetteer zip and Nominatim cache
+│   ├── normalize.py            # city name keys shared by import and request geocoding
+│   └── index.py                # station_index(): lazy, process-wide StationIndex
 ├── planner/                    # domain logic, no Django imports
 │   ├── geo.py                  # haversine, simplify, point-to-segment distance
 │   ├── index.py                # StationIndex and RouteIndex (lat/lon grid)
@@ -91,8 +94,9 @@ fuel-route-planner/
 
 | Component | Responsibility | Key points |
 |---|---|---|
-| `load_fuel_stations` | One-time import | Drops Canadian provinces, keeps lowest price per OPIS ID, normalises city names, geocodes via gazetteer, falls back to Nominatim at 1 req/s, writes an import report and the fixture. |
-| `StationIndex` | In-memory spatial index of ~6.6k stations | Built in `AppConfig.ready()`. Grid of 0.25° cells. Lookup by bounding box in O(cells). |
+| `load_cities` | One-time import | Loads ~32k Census place centroids into `City`. Strips legal suffixes ("city", "CDP"); an incorporated place wins over a CDP of the same name. |
+| `load_fuel_stations` | One-time import | Keeps US states only, keeps lowest price per OPIS ID, normalises city names, geocodes via gazetteer, then the committed Nominatim cache. `--nominatim` fills cache misses at 1 req/s. Prints counts and unmatched cities. |
+| `StationIndex` | In-memory spatial index of ~6.6k stations | Loaded lazily by `stations.index.station_index()` (about 60 ms), since Django advises against DB access in `AppConfig.ready()`. Grid of 0.25° cells. Lookup by bounding box in O(cells). |
 | `geocode.resolve()` | Turn input into coordinates | `"City, ST"` hits the `City` table. Coordinates are validated against a USA bounding box. Nominatim only if the city is missing. |
 | `osrm.get_route()` | The only per-request external call | `overview=full&geometries=geojson`, `requests.Session`, 10 s timeout, one retry. |
 | `corridor.match()` | Find stations near the route | Simplifies the polyline, builds a grid of route vertices, computes point-to-segment distance, keeps stations within `CORRIDOR_MILES`. |
@@ -120,16 +124,15 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    A[Read CSV 8,151 rows] --> B[Drop Canada 7,531 rows]
+    A[Read CSV 8,151 rows] --> B[Keep US states 7,531 rows]
     B --> C[Collapse duplicate IDs to min price 6,626 stations]
     C --> D[Normalise city names]
     D --> E{In Census Gazetteer?}
     E -->|yes| F[City centroid lat/lon]
-    E -->|no| G[Nominatim, 1 req/s, cached]
+    E -->|no| G[Committed Nominatim cache, filled at 1 req/s with --nominatim]
     G -->|found| F
-    G -->|not found| H[Excluded, listed in import report]
-    F --> I[(FuelStation table)]
-    I --> J[Dump fixture stations.json]
+    G -->|not found| H[Excluded, listed in importer output: 6 stations]
+    F --> I[(FuelStation table: 6,620 stations)]
 ```
 
 ## 7. Configuration
@@ -160,9 +163,9 @@ flowchart LR
 
 ## 9. Deployment
 
-- **Local:** `make setup` (venv, install, migrate, load fixture) then `make run`.
+- **Local:** `make setup` (`uv sync`, migrate, `load_cities`, `load_fuel_stations`) then `make run`.
 - **Docker:** `docker compose up` runs Django with Gunicorn. Redis is an optional service for the cache.
-- Stations come from the committed fixture, so first boot takes seconds and needs no geocoding network calls.
+- Stations are imported from committed data (CSV, gazetteer zip, Nominatim cache) in about 5 seconds with no network calls.
 
 ## 10. Observability
 

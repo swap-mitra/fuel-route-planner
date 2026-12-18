@@ -71,6 +71,8 @@ Findings from `fuel-prices-for-be-assessment.csv`:
 | Station IDs with more than one price | 597 |
 | State or province codes | 57, including 9 Canadian (AB, BC, MB, NB, NS, ON, QC, SK, YT) |
 | US-only rows / unique US stations | 7,531 / 6,626 |
+| Stations placed after geocoding | 6,620 (6,389 via gazetteer cities, the rest via Nominatim; 6 excluded) |
+| Price precision | Up to 8 decimals (e.g. `3.00733333`) |
 | Unique US city + state pairs | 3,813 |
 | Price range | $2.687 to $6.399 per gallon |
 | Coordinates | **None.** Addresses are highway exits (e.g. `I-44, EXIT 283 & US-69`). |
@@ -80,10 +82,10 @@ Findings from `fuel-prices-for-be-assessment.csv`:
 | Decision | Choice | Reason |
 |---|---|---|
 | Canadian rows | Dropped at import | Requirement is USA only. |
-| Duplicate station IDs | Keep one row per ID, using the **lowest** retail price | Duplicates appear to be the same site under different brand names or racks; a driver would pay the cheaper posted price. Logged in import report. |
+| Duplicate station IDs | Keep one row per ID, using the **lowest** retail price | Duplicates appear to be the same site under different brand names or racks; a driver would pay the cheaper posted price. Counts printed by the importer. |
 | Station coordinates | Geocode at **city level** from the US Census Gazetteer (public domain, offline) | Highway-exit addresses geocode poorly; city centroids are accurate to a few miles, which is acceptable for a 500-mile range problem and keeps request time free of geocoding calls. |
-| Unmatched cities | One-time fallback to Nominatim at import, results cached to a committed fixture | Keeps runtime fully offline; reviewers never wait for geocoding. |
-| Prices | Stored as `Decimal(6,3)` | Avoid float rounding in cost totals. |
+| Unmatched cities | One-time fallback to Nominatim at import, results committed as `stations/data/nominatim_cities.json`. A result counts only if it is a place or boundary in the station's state. | Keeps setup and runtime offline. Fuzzy hits otherwise land in another state ("MI" read as Mississippi) or on a business named after the town. 6 stations stay excluded rather than misplaced. |
+| Prices | Stored as `Decimal(12,8)` | Keeps the CSV's full precision; `Decimal(6,3)` would round it. |
 
 ## 5. External services
 
@@ -153,7 +155,7 @@ Findings from `fuel-prices-for-be-assessment.csv`:
 Returns an HTML page with a Leaflet map: the route line, numbered fuel-stop markers with price popups, and a summary panel. Uses the same service layer and cache, so a map opened right after the JSON call costs 0 routing calls.
 
 ### 6.3 `GET /health/`
-Returns `{"status": "ok", "stations_loaded": 6626}`.
+Returns `{"status": "ok", "stations_loaded": 6620}`.
 
 ## 7. Core algorithm
 
@@ -195,7 +197,8 @@ Detour miles to reach an off-route station are reported per stop but not added t
 ```text
 City
   id            PK
-  name          varchar, indexed with state
+  name          varchar
+  key           varchar, normalised name, unique with state
   state         char(2)
   lat, lon      float
   source        enum(gazetteer, nominatim)
@@ -207,9 +210,8 @@ FuelStation
   city          varchar
   state         char(2), indexed
   rack_id       int
-  price         decimal(6,3)
-  lat, lon      float
-  geo_precision enum(city)
+  price         decimal(12,8)
+  lat, lon      float (city centroid)
 ```
 
 SQLite is enough. PostGIS was considered and rejected: the in-memory grid index gives the needed speed for 6.6k stations without the operational overhead.
@@ -251,7 +253,7 @@ SQLite is enough. PostGIS was considered and rejected: the in-memory grid index 
 ## 12. Deliverables
 
 - GitHub repository with README (setup, assumptions, API examples, design notes).
-- Committed geocoded station fixture so setup needs no network geocoding.
+- Committed Census gazetteer zip and Nominatim cache, so setup needs no network geocoding.
 - Postman collection.
 - Loom video, 5 minutes or less:
   1. 0:00 to 0:30, problem and approach.
@@ -263,7 +265,7 @@ SQLite is enough. PostGIS was considered and rejected: the in-memory grid index 
 
 | Day | Work |
 |---|---|
-| 1 | Project setup, importer, gazetteer geocoding, fixture, station loader and grid index. |
+| 1 | Project setup, importer, gazetteer geocoding, Nominatim cache, station loader and grid index. |
 | 2 | OSRM client, corridor matching, optimiser, API endpoint, unit tests. |
 | 3 | Map view, caching, integration and performance tests, README, Postman collection, Loom. |
 
