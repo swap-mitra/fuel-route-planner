@@ -71,7 +71,7 @@ Findings from `fuel-prices-for-be-assessment.csv`:
 | Station IDs with more than one price | 597 |
 | State or province codes | 57, including 9 Canadian (AB, BC, MB, NB, NS, ON, QC, SK, YT) |
 | US-only rows / unique US stations | 7,531 / 6,626 |
-| Stations placed after geocoding | 6,620 (6,389 via gazetteer cities, the rest via Nominatim; 6 excluded) |
+| Stations placed after geocoding | 6,620 (6,284 via gazetteer cities, 336 via Nominatim; 6 excluded) |
 | Price precision | Up to 8 decimals (e.g. `3.00733333`) |
 | Unique US city + state pairs | 3,813 |
 | Price range | $2.687 to $6.399 per gallon |
