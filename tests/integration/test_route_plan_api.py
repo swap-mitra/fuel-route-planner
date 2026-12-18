@@ -189,3 +189,11 @@ def test_map_page_shows_errors(world):
     assert page.status_code == 400
     assert b"Unknown city" in page.content
     assert APIClient().get("/api/v1/route-plan/map/?start=Dallas%2C+TX").status_code == 400
+
+
+def test_health_reports_loaded_stations(world):
+    assert APIClient().get("/health/").status_code == 503
+    station_index.cache_clear()
+    add_station(1, 300, "3.0")
+    response = APIClient().get("/health/")
+    assert (response.status_code, response.json()) == (200, {"status": "ok", "stations_loaded": 1})

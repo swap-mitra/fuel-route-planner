@@ -11,6 +11,7 @@ from api.services import plan_route
 from planner.optimizer import InfeasibleRoute
 from routing.geocode import GeocodingUnavailable, LocationError
 from routing.osrm import RouteNotFound, RoutingError
+from stations.index import station_index
 
 
 def _plan(data: dict) -> tuple[int, dict]:
@@ -59,3 +60,16 @@ def route_map(request):
     if code != status.HTTP_200_OK:
         return render(request, "api/map.html", {"error": result["detail"]}, status=code)
     return render(request, "api/map.html", {"plan": result})
+
+
+class HealthView(APIView):
+    """Ready once stations are loaded; 503 means the import has not been run."""
+
+    def get(self, request):
+        loaded = len(station_index())
+        if not loaded:
+            return Response(
+                {"status": "no stations loaded", "stations_loaded": 0},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response({"status": "ok", "stations_loaded": loaded})
