@@ -1,0 +1,8 @@
+# Local agent context, not part of the submission
+AGENTS.md
+CLAUDE.md
+.venv/
+__pycache__/
+*.pyc
+db.sqlite3
+.env

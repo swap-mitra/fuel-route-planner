@@ -1,0 +1,181 @@
+# Architecture: Fuel Route Planner API
+
+This document describes how the system is built. The SDD (`SDD.md`) covers requirements, the algorithm and design decisions.
+
+## 1. System context
+
+```mermaid
+flowchart LR
+    Client[Postman / Browser] -->|POST /api/v1/route-plan/| API[Django API]
+    Client -->|GET /api/v1/route-plan/map/| API
+    API -->|1 call per uncached route| OSRM[(OSRM public routing API)]
+    API -.->|rare fallback only| NOM[(Nominatim geocoder)]
+    Browser[Browser map page] -->|tiles| OSM[(OpenStreetMap tiles)]
+    subgraph Offline, one time
+        CSV[fuel-prices CSV] --> Import[load_fuel_stations command]
+        GAZ[US Census Gazetteer] --> Import
+        Import --> DB[(SQLite)]
+    end
+    DB -->|loaded at startup| API
+```
+
+## 2. Request flow
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant V as RoutePlanView
+    participant G as Geocoder
+    participant K as Cache
+    participant R as OSRM client
+    participant M as Corridor matcher
+    participant O as Optimiser
+
+    C->>V: POST {start, finish}
+    V->>G: resolve(start), resolve(finish)
+    G-->>V: coordinates (offline gazetteer)
+    V->>K: get(route key)
+    alt cache hit
+        K-->>V: route + plan
+    else cache miss
+        V->>R: GET /route (1 call)
+        R-->>V: geometry, distance
+        V->>M: match stations to route
+        M-->>V: stations with mile markers
+        V->>O: plan stops (500 mi, 10 mpg)
+        O-->>V: stops, gallons, cost
+        V->>K: set(route key, result)
+    end
+    V-->>C: 200 JSON (stops, totals, GeoJSON, map_url)
+```
+
+## 3. Project layout
+
+```text
+fuel-route-planner/
+├── config/                     # Django project
+│   ├── settings.py             # env-driven: OSRM_BASE_URL, CORRIDOR_MILES, CACHE
+│   └── urls.py
+├── stations/                   # data app
+│   ├── models.py               # City, FuelStation
+│   ├── management/commands/
+│   │   └── load_fuel_stations.py   # CSV import, Canada filter, dedupe, geocode
+│   ├── fixtures/stations.json  # committed, pre-geocoded
+│   └── apps.py                 # ready(): build in-memory StationIndex
+├── planner/                    # domain logic, no Django imports
+│   ├── geo.py                  # haversine, simplify, point-to-segment distance
+│   ├── index.py                # StationIndex and RouteIndex (lat/lon grid)
+│   ├── corridor.py             # match stations to route, mile markers
+│   ├── optimizer.py            # greedy fuel-stop planner
+│   └── types.py                # dataclasses: Station, Route, Stop, Plan
+├── routing/
+│   ├── osrm.py                 # single-call OSRM client, timeout, retry
+│   └── geocode.py              # gazetteer lookup, Nominatim fallback
+├── api/
+│   ├── serializers.py          # input validation, output shape
+│   ├── views.py                # RoutePlanView, RouteMapView, health
+│   ├── services.py             # orchestrates geocode → route → match → plan, caching
+│   └── templates/map.html      # Leaflet map
+├── tests/
+│   ├── unit/                   # optimiser, corridor, importer, geo
+│   ├── integration/            # endpoint with mocked OSRM
+│   └── fixtures/osrm_dallas_chicago.json
+├── postman/collection.json
+├── Dockerfile
+├── docker-compose.yml
+├── Makefile
+└── README.md
+```
+
+## 4. Components
+
+| Component | Responsibility | Key points |
+|---|---|---|
+| `load_fuel_stations` | One-time import | Drops Canadian provinces, keeps lowest price per OPIS ID, normalises city names, geocodes via gazetteer, falls back to Nominatim at 1 req/s, writes an import report and the fixture. |
+| `StationIndex` | In-memory spatial index of ~6.6k stations | Built in `AppConfig.ready()`. Grid of 0.25° cells. Lookup by bounding box in O(cells). |
+| `geocode.resolve()` | Turn input into coordinates | `"City, ST"` hits the `City` table. Coordinates are validated against a USA bounding box. Nominatim only if the city is missing. |
+| `osrm.get_route()` | The only per-request external call | `overview=full&geometries=geojson`, `requests.Session`, 10 s timeout, one retry. |
+| `corridor.match()` | Find stations near the route | Simplifies the polyline, builds a grid of route vertices, computes point-to-segment distance, keeps stations within `CORRIDOR_MILES`. |
+| `optimizer.plan()` | Choose stops and quantities | Greedy gas-station algorithm over mile markers. Pure function, easy to test. |
+| `services.plan_route()` | Orchestration and caching | Cache key on rounded coordinates. Records `routing_calls` and `compute_ms` in `meta`. |
+| `RoutePlanView` | HTTP layer | DRF `APIView`, serializer validation, maps domain errors to 400, 422, 502. |
+| `RouteMapView` | HTML map | Renders `map.html` with the plan's GeoJSON. Reuses the cache, so no extra routing call. |
+
+## 5. Layering rules
+
+```mermaid
+flowchart TB
+    api[api: views, serializers] --> services[api.services]
+    services --> routing[routing: osrm, geocode]
+    services --> planner[planner: pure domain logic]
+    services --> stations[stations: models, index]
+    planner -.->|no imports from| api
+```
+
+- `planner/` holds pure Python with no Django or network imports. This keeps the core algorithm fast to test and easy to explain in the Loom.
+- Only `routing/` talks to external services.
+- Only `services.py` knows about caching.
+
+## 6. Data flow at import time
+
+```mermaid
+flowchart LR
+    A[Read CSV 8,151 rows] --> B[Drop Canada 7,531 rows]
+    B --> C[Collapse duplicate IDs to min price 6,626 stations]
+    C --> D[Normalise city names]
+    D --> E{In Census Gazetteer?}
+    E -->|yes| F[City centroid lat/lon]
+    E -->|no| G[Nominatim, 1 req/s, cached]
+    G -->|found| F
+    G -->|not found| H[Excluded, listed in import report]
+    F --> I[(FuelStation table)]
+    I --> J[Dump fixture stations.json]
+```
+
+## 7. Configuration
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `OSRM_BASE_URL` | `https://router.project-osrm.org` | Swap to a self-hosted OSRM. |
+| `VEHICLE_RANGE_MILES` | `500` | Max distance per tank. |
+| `VEHICLE_MPG` | `10` | Fuel economy. |
+| `CORRIDOR_MILES` | `5` | Max distance from route for a station to count. |
+| `ROUTE_SIMPLIFY_MILES` | `0.5` | Douglas-Peucker tolerance. |
+| `CACHE_BACKEND` | locmem | Set to Redis for multi-process deployments. |
+| `CACHE_TTL_SECONDS` | `86400` | Route and plan cache lifetime. |
+| `NOMINATIM_USER_AGENT` | required if fallback enabled | Nominatim usage policy. |
+
+## 8. Performance budget (coast-to-coast request, cold)
+
+| Step | Budget |
+|---|---|
+| Input validation and geocoding (offline) | < 5 ms |
+| OSRM call | 300 to 1,000 ms (external) |
+| Polyline simplification and mile markers | < 30 ms |
+| Corridor matching | < 50 ms |
+| Optimisation | < 5 ms |
+| Serialisation | < 20 ms |
+| **Server compute total** | **< 150 ms** |
+| Cached repeat request | < 50 ms total |
+
+## 9. Deployment
+
+- **Local:** `make setup` (venv, install, migrate, load fixture) then `make run`.
+- **Docker:** `docker compose up` runs Django with Gunicorn. Redis is an optional service for the cache.
+- Stations come from the committed fixture, so first boot takes seconds and needs no geocoding network calls.
+
+## 10. Observability
+
+- Structured logs per request: input, cache hit, routing calls, compute time, stop count.
+- `meta` block in every response exposes `routing_calls`, `cache_hit` and `compute_ms`, which also makes the call budget easy to show in the Loom.
+- `/health/` reports stations loaded and whether the index is ready.
+
+## 11. Known limitations and next steps
+
+| Limitation | Next step |
+|---|---|
+| Stations geocoded to city centroid | Geocode highway exits with a paid geocoder or OSM exit nodes. |
+| Detour miles not costed | Add detour cost to each candidate's effective price. |
+| Public OSRM has no SLA | Self-host OSRM with a US extract. |
+| Static prices from CSV | Scheduled import from a live price feed. |
+| Single-process locmem cache | Redis for shared cache across workers. |
