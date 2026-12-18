@@ -69,7 +69,7 @@ sequenceDiagram
 │   ├── geo.py                  # haversine, thin (with mile markers), point-to-segment distance
 │   ├── index.py                # StationIndex (lat/lon grid)
 │   ├── corridor.py             # match stations to route via a grid of route vertices
-│   ├── optimizer.py            # greedy fuel-stop planner
+│   ├── optimizer.py            # exact fuel-stop planner with a per-stop cost
 │   └── types.py                # dataclasses: Station, Route, Stop, Plan
 ├── routing/
 │   ├── osrm.py                 # single-call OSRM client, timeout, retry
@@ -100,7 +100,7 @@ sequenceDiagram
 | `geocode.resolve()` | Turn input into coordinates | `"City, ST"` hits the `City` table. Coordinates are validated against a USA bounding box. Nominatim only if the city is missing. |
 | `osrm.get_route()` | The only per-request external call | `overview=full&geometries=geojson`, `requests.Session`, 10 s timeout, one retry. |
 | `corridor.match()` | Find stations near the route | Takes the thinned route, builds a grid of route vertices, computes point-to-segment distance next to each station's nearest vertex, keeps stations within `CORRIDOR_MILES`. |
-| `optimizer.plan()` | Choose stops and quantities | Greedy gas-station algorithm over mile markers. Pure function, easy to test. |
+| `optimizer.plan()` | Choose stops and quantities | Exact search over (station, arrival fuel) minimising fuel spend plus `FUEL_STOP_COST` per stop. Pure function, checked against exhaustive search. |
 | `services.plan_route()` | Orchestration and caching | Cache key on rounded coordinates. Records `routing_calls` and `compute_ms` in `meta`. |
 | `RoutePlanView` | HTTP layer | DRF `APIView`, serializer validation, maps domain errors: `LocationError` 400; `InfeasibleRoute`, `RouteNotFound` 422; `RoutingError`, `GeocodingUnavailable` 502. |
 | `RouteMapView` | HTML map | Renders `map.html` with the plan's GeoJSON. Reuses the cache, so no extra routing call. |
@@ -143,6 +143,7 @@ flowchart LR
 | `VEHICLE_RANGE_MILES` | `500` | Max distance per tank. |
 | `VEHICLE_MPG` | `10` | Fuel economy. |
 | `CORRIDOR_MILES` | `5` | Max distance from route for a station to count. |
+| `FUEL_STOP_COST` | `5.0` | Planning cost per stop in USD; not added to reported fuel cost. |
 | `ROUTE_SPACING_MILES` | `0.5` | Spacing of kept route points; also the max distance of the thinned line from the road. |
 | `CACHE_BACKEND` | locmem | Set to Redis for multi-process deployments. |
 | `CACHE_TTL_SECONDS` | `86400` | Route and plan cache lifetime. |
@@ -156,7 +157,7 @@ flowchart LR
 | OSRM call | 300 to 1,000 ms (external; measured 0.7 to 3.7 s on the public demo) |
 | Polyline thinning and mile markers | < 30 ms (measured about 11 ms) |
 | Corridor matching | < 50 ms (measured about 19 ms) |
-| Optimisation | < 5 ms |
+| Optimisation | < 15 ms (measured 3 to 11 ms) |
 | Serialisation | < 20 ms |
 | **Server compute total** | **< 150 ms** |
 | Cached repeat request | < 50 ms total |

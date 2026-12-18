@@ -119,6 +119,7 @@ Findings from `fuel-prices-for-be-assessment.csv`:
   "start": {"query": "Dallas, TX", "lat": 32.7767, "lon": -96.7970},
   "finish": {"query": "Chicago, IL", "lat": 41.8781, "lon": -87.6298},
   "vehicle": {"range_miles": 500, "mpg": 10, "tank_gallons": 50, "start_fuel_level": 1.0},
+  "planning": {"corridor_miles": 5, "stop_cost_usd": 5.0},
   "total_distance_miles": 925.4,
   "total_gallons": 92.54,
   "total_fuel_cost": 271.18,
@@ -177,15 +178,19 @@ Returns `{"status": "ok", "stations_loaded": 6620}`.
 
 Complexity: O(S_box + P) with S_box stations in the bounding box and P route points. This avoids an O(S × P) scan. Measured: about 19 ms coast to coast.
 
-### 7.4 Fuel-stop optimisation (greedy "gas station problem")
-Stations sorted by mile marker form a line from mile 0 to mile D. Tank capacity C = 50 gallons (500 miles). Starting fuel is `start_fuel_level × C`.
+### 7.4 Fuel-stop optimisation (gas station problem with a stop cost)
+Stations sorted by mile marker form a line from mile 0 to mile D. Tank capacity C = 50 gallons (500 miles). Starting fuel is `start_fuel_level × C`. Fuel cannot be bought at the start point itself.
 
-At each position:
-1. Look ahead within the current range for a station **cheaper** than the current one. If found, buy just enough fuel to reach it and drive there.
-2. If none is cheaper, fill the tank (or buy just enough to reach the finish, whichever is less) and drive to the **cheapest** station within range.
-3. If no station is reachable and the finish is out of range, return 422 with the gap location.
+**Objective:** minimise fuel spend plus a fixed `FUEL_STOP_COST` ($5, standing for the driver's time) per stop. Pure cheapest-fuel planning was tried first. It is solved exactly by a greedy, but it produced plans like Miami to Seattle with 20 stops, some buying under a gallon to save cents. With the stop cost, that route takes 8 stops for $3.71 more fuel. The stop cost only shapes the plan; `total_fuel_cost` is fuel money alone.
 
-This greedy is optimal for the single-route version of the problem. A test checks it against an exhaustive search on 400 random routes. It scans ahead from each station, O(n × k) for n stations and k within one tank. That's a few hundred stations at most, under 1 ms, so a monotonic stack is not worth the complexity. Total cost is the sum of `gallons_purchased × price`. Fuel cannot be bought at the start point itself.
+**Algorithm:** the greedy is not optimal once stops cost something, so the planner searches exactly. It relies on a known property (Khuller, Malekian and Mestre, "To fill or not to fill", 2007): some optimal plan buys, at every stop, either a full tank or just enough to reach its next stop. A stop is therefore reached with an empty tank, with starting fuel left over, or with a full tank less the distance from an earlier stop. So each station has a few arrival levels, not a continuum:
+
+1. Stations at the same mile (same city centroid) collapse to the cheapest.
+2. A forward pass checks every stretch is coverable; otherwise 422 with the gap location.
+3. A dynamic programme over (station, arrival fuel), in mile order, keeps only the Pareto front of arrival levels (more fuel, or less cost). From each station it extends three moves: fill up, buy just enough to reach a later station empty, or finish. The just-enough move is found for all stations ahead in one sweep.
+4. Back-pointers give the stops and gallons.
+
+Measured: 3 to 11 ms on real routes (Dallas to Chicago, LA to New York, Miami to Seattle). A unit test checks the result against an exhaustive search on 600 random routes with stop costs from $0 to $10. Total cost is the sum of `gallons_purchased × price`.
 
 **Starting tank assumption:** default `start_fuel_level = 1.0` (the truck leaves with a full tank, as a dispatched truck normally does). Total trip cost then counts fuel bought en route. The response also reports `total_gallons` for the whole trip, so a reviewer can see the fuel actually burned. This is stated in the README and is adjustable per request.
 
