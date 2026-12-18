@@ -62,9 +62,26 @@ def test_empty_start_tank_must_buy_at_mile_zero():
     assert bought(result) == [(0, 20.0)]
 
 
-def brute_force_cost(stops, distance, capacity, start_fuel):
-    """Exhaustive search over whole units bought at each station (mpg 1). Integer data
-    means the greedy also buys whole units, so the two optima must match."""
+def test_stop_cost_merges_a_small_top_up():
+    # Free stops: fill at mile 300 (3.00) and top up 10 gallons at mile 500 (3.01).
+    # A $5 stop is worth more than the 30 cents that top-up saves, so buy it all at 500.
+    route = stations((300, 3.00), (500, 3.01))
+    free = plan(route, distance=900, range_miles=500, mpg=10)
+    assert bought(free) == [(300, 30.0), (500, 10.0)]
+    costly = plan(route, distance=900, range_miles=500, mpg=10, stop_cost=5.0)
+    assert bought(costly) == [(500, 40.0)]
+    assert costly.total_cost == pytest.approx(40 * 3.01)  # fuel only, no stop cost
+
+
+def test_stations_sharing_a_mile_offer_only_the_cheapest():
+    result = plan(stations((300, 3.5), (300, 3.0), (300, 3.2)), 600, 500, 10)
+    assert [s.route_station.station.price for s in result.stops] == [3.0]
+
+
+def brute_force_cost(stops, distance, capacity, start_fuel, stop_cost):
+    """Exhaustive search over whole units bought at each station (mpg 1), with
+    `stop_cost` per purchase. Integer data means the optimiser also buys whole units
+    (full tanks or exact gaps), so the two optima must match."""
     stops = sorted(stops)
 
     @functools.cache
@@ -73,12 +90,13 @@ def brute_force_cost(stops, distance, capacity, start_fuel):
         result = math.inf
         for b in range(capacity - fuel + 1):
             tank = fuel + b
+            spend = b * price + (stop_cost if b else 0)
             if distance - mile <= tank:
-                result = min(result, b * price)
+                result = min(result, spend)
             for j in range(k + 1, len(stops)):
                 gap = stops[j][0] - mile
                 if gap <= tank:
-                    result = min(result, b * price + best(j, tank - gap))
+                    result = min(result, spend + best(j, tank - gap))
         return result
 
     options = [0 if distance <= start_fuel else math.inf]
@@ -86,22 +104,28 @@ def brute_force_cost(stops, distance, capacity, start_fuel):
     return min(options)
 
 
-def test_greedy_matches_exhaustive_search_on_random_routes():
+def planning_cost(result, stop_cost):
+    return result.total_cost + stop_cost * len(result.stops)
+
+
+def test_matches_exhaustive_search_on_random_routes():
     rng = random.Random(42)
     checked = 0
-    for _ in range(400):
+    for _ in range(600):
+        stop_cost = rng.choice([0, 0.5, 3, 10])
         capacity = rng.randint(3, 10)
         distance = rng.randint(1, 40)
         start_fuel = rng.randint(0, capacity)
         miles = rng.sample(range(0, distance + 1), rng.randint(0, min(8, distance + 1)))
         stops = [(m, rng.randint(1, 9)) for m in miles]
-        expected = brute_force_cost(stops, distance, capacity, start_fuel)
+        expected = brute_force_cost(stops, distance, capacity, start_fuel, stop_cost)
         try:
-            got = plan(
-                stations(*sorted(stops)), distance, capacity, 1, start_fuel / capacity
-            ).total_cost
+            result = plan(
+                stations(*sorted(stops)), distance, capacity, 1, start_fuel / capacity, stop_cost
+            )
+            got = planning_cost(result, stop_cost)
         except InfeasibleRoute:
             got = math.inf
-        assert got == pytest.approx(expected), (stops, distance, capacity, start_fuel)
+        assert got == pytest.approx(expected), (stops, distance, capacity, start_fuel, stop_cost)
         checked += expected != math.inf
     assert checked > 100  # enough feasible cases to mean something
