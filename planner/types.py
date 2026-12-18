@@ -26,3 +26,17 @@ class RouteStation:
     station: Station
     mile: float  # distance along the route to the point closest to the station
     detour_miles: float  # straight-line distance from the route to the station
+
+
+@dataclass(frozen=True, slots=True)
+class Stop:
+    route_station: RouteStation
+    gallons: float
+    cost: float
+
+
+@dataclass(frozen=True, slots=True)
+class Plan:
+    stops: list[Stop]
+    total_gallons: float  # fuel burned over the whole trip
+    total_cost: float  # fuel bought on the way (the starting tank is not charged)
