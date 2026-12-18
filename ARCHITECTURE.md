@@ -17,7 +17,7 @@ flowchart LR
         NC[Committed Nominatim cache] --> Import
         Import --> DB[(SQLite)]
     end
-    DB -->|loaded on first use| API
+    DB -->|loaded at startup| API
 ```
 
 ## 2. Request flow
@@ -37,16 +37,16 @@ sequenceDiagram
     G-->>V: coordinates (offline gazetteer)
     V->>K: get(route key)
     alt cache hit
-        K-->>V: route + plan
+        K-->>V: thinned route + corridor stations
     else cache miss
         V->>R: GET /route (1 call)
         R-->>V: geometry, distance
-        V->>M: match stations to route
+        V->>M: thin route, match stations
         M-->>V: stations with mile markers
-        V->>O: plan stops (500 mi, 10 mpg)
-        O-->>V: stops, gallons, cost
-        V->>K: set(route key, result)
+        V->>K: set(route key, route + stations)
     end
+    V->>O: plan stops (500 mi, 10 mpg, $5 per stop)
+    O-->>V: stops, gallons, cost
     V-->>C: 200 JSON (stops, totals, GeoJSON, map_url)
 ```
 
@@ -76,13 +76,13 @@ sequenceDiagram
 │   └── geocode.py              # resolve(): City table, Nominatim fallback, US bounds check
 ├── api/
 │   ├── serializers.py          # input validation
-│   ├── views.py                # RoutePlanView, RouteMapView, health
+│   ├── views.py                # RoutePlanView, route_map, HealthView
 │   ├── services.py             # orchestrates geocode → route → match → plan, response shape, caching
-│   └── templates/map.html      # Leaflet map
+│   └── templates/api/map.html  # Leaflet map
 ├── tests/
 │   ├── unit/                   # optimiser, corridor, importer, geo
-│   ├── integration/            # endpoint with mocked OSRM
-│   └── fixtures/osrm_dallas_chicago.json
+│   ├── integration/            # endpoint with mocked OSRM, coast-to-coast performance
+│   └── fixtures/               # recorded OSRM: Dallas to Chicago, LA to New York (gzipped)
 ├── postman/collection.json
 ├── Dockerfile
 ├── docker-compose.yml
@@ -96,14 +96,15 @@ sequenceDiagram
 |---|---|---|
 | `load_cities` | One-time import | Loads ~32k Census place centroids into `City`. Strips legal suffixes ("city", "CDP"); an incorporated place wins over a CDP of the same name. |
 | `load_fuel_stations` | One-time import | Keeps US states only, keeps lowest price per OPIS ID, normalises city names, geocodes via gazetteer, then the committed Nominatim cache. `--nominatim` fills cache misses at 1 req/s. Prints counts and unmatched cities. |
-| `StationIndex` | In-memory spatial index of ~6.6k stations | Loaded lazily by `stations.index.station_index()` (about 60 ms), since Django advises against DB access in `AppConfig.ready()`. Grid of 0.25° cells. Lookup by bounding box in O(cells). |
+| `StationIndex` | In-memory spatial index of ~6.6k stations | Loaded by `stations.index.station_index()` (about 60 ms), called from `config/wsgi.py` at startup, since Django advises against DB access in `AppConfig.ready()`. Grid of 0.25° cells. Lookup by bounding box in O(cells). |
 | `geocode.resolve()` | Turn input into coordinates | `"City, ST"` hits the `City` table. Coordinates are validated against a USA bounding box. Nominatim only if the city is missing. |
 | `osrm.get_route()` | The only per-request external call | `overview=full&geometries=geojson`, `requests.Session`, 10 s timeout, one retry. |
 | `corridor.match()` | Find stations near the route | Takes the thinned route, builds a grid of route vertices, computes point-to-segment distance next to each station's nearest vertex, keeps stations within `CORRIDOR_MILES`. |
 | `optimizer.plan()` | Choose stops and quantities | Exact search over (station, arrival fuel) minimising fuel spend plus `FUEL_STOP_COST` per stop. Pure function, checked against exhaustive search. |
-| `services.plan_route()` | Orchestration and caching | Cache key on rounded coordinates. Records `routing_calls` and `compute_ms` in `meta`. |
+| `services.plan_route()` | Orchestration and caching | Caches the thinned route and corridor stations on rounded coordinates; the optimiser always reruns. Records `routing_calls`, `cache_hit`, `routing_ms` and `compute_ms` in `meta`. |
 | `RoutePlanView` | HTTP layer | DRF `APIView`, serializer validation, maps domain errors: `LocationError` 400; `InfeasibleRoute`, `RouteNotFound` 422; `RoutingError`, `GeocodingUnavailable` 502. |
-| `RouteMapView` | HTML map | Renders `map.html` with the plan's GeoJSON. Reuses the cache, so no extra routing call. |
+| `route_map` | HTML map | Renders `api/map.html` with the plan passed through `json_script`. Reuses the cache, so no extra routing call. |
+| `HealthView` | Readiness | Stations loaded, or 503 if none. |
 
 ## 5. Layering rules
 
@@ -145,8 +146,7 @@ flowchart LR
 | `CORRIDOR_MILES` | `5` | Max distance from route for a station to count. |
 | `FUEL_STOP_COST` | `5.0` | Planning cost per stop in USD; not added to reported fuel cost. |
 | `ROUTE_SPACING_MILES` | `0.5` | Spacing of kept route points; also the max distance of the thinned line from the road. |
-| `CACHE_BACKEND` | locmem | Set to Redis for multi-process deployments. |
-| `CACHE_TTL_SECONDS` | `86400` | Route and plan cache lifetime. |
+| `CACHES` | locmem, 24 h, 1,000 entries | Route and corridor cache. Point at Redis for multi-process deployments. |
 | `NOMINATIM_USER_AGENT` (env) | empty: fallback off | Nominatim usage policy. Needed by `load_fuel_stations --nominatim` and for request-time fallback. |
 
 ## 8. Performance budget (coast-to-coast request, cold)
@@ -165,14 +165,13 @@ flowchart LR
 ## 9. Deployment
 
 - **Local:** `make setup` (`uv sync`, migrate, `load_cities`, `load_fuel_stations`) then `make run`.
-- **Docker:** `docker compose up` runs Django with Gunicorn. Redis is an optional service for the cache.
+- **Docker:** `docker compose up --build` runs Gunicorn as one process with 8 threads, so all requests share the in-memory cache. The station import runs at image build. A secret key is generated per start unless `DJANGO_SECRET_KEY` is set.
 - Stations are imported from committed data (CSV, gazetteer zip, Nominatim cache) in about 5 seconds with no network calls.
 
 ## 10. Observability
 
-- Structured logs per request: input, cache hit, routing calls, compute time, stop count.
 - `meta` block in every response exposes `routing_calls`, `cache_hit` and `compute_ms`, which also makes the call budget easy to show in the Loom.
-- `/health/` reports stations loaded and whether the index is ready.
+- `/health/` reports stations loaded, and 503 when there are none.
 
 ## 11. Known limitations and next steps
 

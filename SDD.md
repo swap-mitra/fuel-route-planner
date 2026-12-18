@@ -154,16 +154,16 @@ Findings from `fuel-prices-for-be-assessment.csv`:
 | 502 | Routing or geocoding service failed or timed out. |
 
 ### 6.2 `GET /api/v1/route-plan/map/?start=…&finish=…`
-Returns an HTML page with a Leaflet map: the route line, numbered fuel-stop markers with price popups, and a summary panel. Uses the same service layer and cache, so a map opened right after the JSON call costs 0 routing calls.
+Returns an HTML page with a Leaflet map: the route line, numbered fuel-stop markers with price popups, and a summary panel. Uses the same service layer and cache, so a map opened right after the JSON call costs 0 routing calls. Locations also accept `"lat,lon"` strings so coordinate inputs survive in `map_url`. Errors render as an HTML message with the API's status code.
 
 ### 6.3 `GET /health/`
-Returns `{"status": "ok", "stations_loaded": 6620}`.
+Returns `{"status": "ok", "stations_loaded": 6620}`, or 503 if no stations are loaded (import not run).
 
 ## 7. Core algorithm
 
 ### 7.1 Route acquisition
 1. Resolve `start` and `finish` to coordinates (gazetteer, then Nominatim fallback).
-2. Check the cache key `route:{lat1:.4f},{lon1:.4f}:{lat2:.4f},{lon2:.4f}`. On a hit, skip step 3.
+2. Check the cache key `route:{lat1:.4f},{lon1:.4f}:{lat2:.4f},{lon2:.4f}`. On a hit, skip steps 3, 7.2 and 7.3. The cache holds the thinned route and its matched stations, not the plan, so a request with a different `start_fuel_level` still costs no routing call; only the optimiser reruns.
 3. Call OSRM once and store `geometry.coordinates` and `distance`.
 
 ### 7.2 Route preparation
@@ -228,7 +228,7 @@ SQLite is enough. PostGIS was considered and rejected: the in-memory grid index 
 | Stations loaded once into memory at app startup (`AppConfig.ready`) | No DB query per request. |
 | Grid spatial index for stations and route points | Corridor match in milliseconds. |
 | Polyline thinning before matching | Fewer points to process. |
-| Route and plan cache (Django cache, locmem by default, Redis optional) | Repeat requests skip OSRM and compute. |
+| Route and corridor cache (Django cache, locmem, 24 h, 1,000 entries) | Repeat requests skip OSRM and corridor matching: about 20 to 35 ms end to end. |
 | Single OSRM call with GeoJSON geometry | No polyline decoding library needed. |
 | `requests.Session` with keep-alive and 10 s timeout | Faster, bounded routing call. |
 | Numbers rounded only at serialisation | Accurate totals. |
