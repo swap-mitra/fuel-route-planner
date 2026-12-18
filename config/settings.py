@@ -129,3 +129,7 @@ MAILERS = {
         "BACKEND": "django.core.mail.backends.console.EmailBackend",
     },
 }
+
+# Nominatim geocodes cities missing from the Census gazetteer.
+# Nominatim's usage policy requires a User-Agent that identifies the application.
+NOMINATIM_USER_AGENT = os.environ.get("NOMINATIM_USER_AGENT", "")
