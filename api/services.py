@@ -39,6 +39,7 @@ def plan_route(start, finish, start_fuel_level: float) -> dict:
         settings.VEHICLE_RANGE_MILES,
         settings.VEHICLE_MPG,
         start_fuel_level,
+        settings.FUEL_STOP_COST,
     )
     compute_ms = (time.perf_counter() - began) * 1000 - routing_ms
 
@@ -50,6 +51,10 @@ def plan_route(start, finish, start_fuel_level: float) -> dict:
             "mpg": settings.VEHICLE_MPG,
             "tank_gallons": settings.VEHICLE_RANGE_MILES / settings.VEHICLE_MPG,
             "start_fuel_level": start_fuel_level,
+        },
+        "planning": {
+            "corridor_miles": settings.CORRIDOR_MILES,
+            "stop_cost_usd": settings.FUEL_STOP_COST,
         },
         "total_distance_miles": round(route.distance_miles, 1),
         "total_gallons": round(plan.total_gallons, 2),

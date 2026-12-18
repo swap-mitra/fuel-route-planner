@@ -142,3 +142,6 @@ VEHICLE_RANGE_MILES = 500
 VEHICLE_MPG = 10
 CORRIDOR_MILES = 5  # how far off the route a station may be and still count
 ROUTE_SPACING_MILES = 0.5  # route points kept this far apart; the line stays this close
+# Planning cost of one fuel stop in USD (driver time), so the plan skips top-ups that
+# save less than this. Not part of the reported fuel cost.
+FUEL_STOP_COST = 5.0
