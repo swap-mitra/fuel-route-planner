@@ -133,3 +133,6 @@ MAILERS = {
 # Nominatim geocodes cities missing from the Census gazetteer.
 # Nominatim's usage policy requires a User-Agent that identifies the application.
 NOMINATIM_USER_AGENT = os.environ.get("NOMINATIM_USER_AGENT", "")
+
+# Routing. The public OSRM demo needs no key; point this at a self-hosted OSRM for an SLA.
+OSRM_BASE_URL = os.environ.get("OSRM_BASE_URL", "https://router.project-osrm.org").rstrip("/")

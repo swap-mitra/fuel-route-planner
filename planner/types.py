@@ -13,3 +13,9 @@ class Station:
     lat: float
     lon: float
     price: float  # USD per gallon
+
+
+@dataclass(frozen=True, slots=True)
+class Route:
+    points: list[tuple[float, float]]  # (lat, lon) along the road
+    distance_miles: float  # road distance reported by the router
