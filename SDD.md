@@ -118,7 +118,7 @@ Findings from `fuel-prices-for-be-assessment.csv`:
 {
   "start": {"query": "Dallas, TX", "lat": 32.7767, "lon": -96.7970},
   "finish": {"query": "Chicago, IL", "lat": 41.8781, "lon": -87.6298},
-  "vehicle": {"range_miles": 500, "mpg": 10, "tank_gallons": 50},
+  "vehicle": {"range_miles": 500, "mpg": 10, "tank_gallons": 50, "start_fuel_level": 1.0},
   "total_distance_miles": 925.4,
   "total_gallons": 92.54,
   "total_fuel_cost": 271.18,
@@ -132,14 +132,15 @@ Findings from `fuel-prices-for-be-assessment.csv`:
       "lat": 37.08,
       "lon": -94.51,
       "mile_marker": 412.7,
+      "detour_miles": 1.2,
       "price_per_gallon": 2.899,
       "gallons_purchased": 41.27,
       "cost": 119.64
     }
   ],
-  "route": {"type": "Feature", "geometry": {"type": "LineString", "coordinates": [[-96.80, 32.78]]}},
+  "route": {"type": "Feature", "properties": {}, "geometry": {"type": "LineString", "coordinates": [[-96.80, 32.78]]}},
   "map_url": "/api/v1/route-plan/map/?start=Dallas%2C+TX&finish=Chicago%2C+IL",
-  "meta": {"routing_calls": 1, "cache_hit": false, "compute_ms": 42}
+  "meta": {"routing_calls": 1, "geocoding_calls": 0, "stations_in_corridor": 164, "routing_ms": 1036, "compute_ms": 42, "cache_hit": false}
 }
 ```
 
@@ -148,8 +149,8 @@ Findings from `fuel-prices-for-be-assessment.csv`:
 | Status | When |
 |---|---|
 | 400 | Missing or invalid input, location outside the USA, unknown city. |
-| 422 | Route found but no feasible fuel plan (gap > 500 miles). |
-| 502 | Routing service failed or timed out. |
+| 422 | Route found but no feasible fuel plan (gap > 500 miles), or no road route joins the points. |
+| 502 | Routing or geocoding service failed or timed out. |
 
 ### 6.2 `GET /api/v1/route-plan/map/?start=…&finish=…`
 Returns an HTML page with a Leaflet map: the route line, numbered fuel-stop markers with price popups, and a summary panel. Uses the same service layer and cache, so a map opened right after the JSON call costs 0 routing calls.
@@ -165,17 +166,16 @@ Returns `{"status": "ok", "stations_loaded": 6620}`.
 3. Call OSRM once and store `geometry.coordinates` and `distance`.
 
 ### 7.2 Route preparation
-1. Simplify the polyline (Douglas-Peucker, about 0.5 mile tolerance) to cut points from tens of thousands to a few thousand.
-2. Compute cumulative haversine distance per vertex, giving a mile marker for every point.
+1. Thin the polyline in one pass: keep a point once the road has run 0.5 miles past the last kept one. Coast to coast goes from 34.5k to 4.5k points in about 11 ms, and the line stays within 0.5 miles of the road. Douglas-Peucker was measured at about 160 ms on the same route (over the whole compute budget), and OSRM's `overview=simplified` strays over 5 miles from the road, wider than the corridor.
+2. The same pass accumulates distance, giving a mile marker for every kept point. Markers are scaled to OSRM's road distance (they differ by under 0.2%) so the finish lines up.
 
 ### 7.3 Corridor matching (which stations are "on the way")
 1. At startup, load all stations into memory and bucket them into a lat/lon grid of 0.25° cells.
 2. Collect cells within the route's buffered bounding box.
-3. For each candidate station, find the nearest route vertex using a per-route grid of route points, then compute the perpendicular distance to the adjacent segments.
+3. For each candidate station, find the nearest route vertex using a per-route grid of route points (cells sized so the nearest vertex is always in the station's cell or a neighbour), then compute the perpendicular distance to the two adjacent segments.
 4. Keep stations within the corridor width (default **5 miles**, configurable). Record each station's `mile_marker` and `detour_miles`.
-5. If several stations share the same mile marker within 1 mile, keep the cheapest.
 
-Complexity: O(S_box + P) with S_box stations in the bounding box and P route points. This avoids an O(S × P) scan.
+Complexity: O(S_box + P) with S_box stations in the bounding box and P route points. This avoids an O(S × P) scan. Measured: about 19 ms coast to coast.
 
 ### 7.4 Fuel-stop optimisation (greedy "gas station problem")
 Stations sorted by mile marker form a line from mile 0 to mile D. Tank capacity C = 50 gallons (500 miles). Starting fuel is `start_fuel_level × C`.
@@ -185,7 +185,7 @@ At each position:
 2. If none is cheaper, fill the tank (or buy just enough to reach the finish, whichever is less) and drive to the **cheapest** station within range.
 3. If no station is reachable and the finish is out of range, return 422 with the gap location.
 
-This greedy is optimal for the single-route version of the problem and runs in O(n) with a monotonic stack, or O(n log n) with a heap. Total cost is the sum of `gallons_purchased × price`.
+This greedy is optimal for the single-route version of the problem. A test checks it against an exhaustive search on 400 random routes. It scans ahead from each station, O(n × k) for n stations and k within one tank. That's a few hundred stations at most, under 1 ms, so a monotonic stack is not worth the complexity. Total cost is the sum of `gallons_purchased × price`. Fuel cannot be bought at the start point itself.
 
 **Starting tank assumption:** default `start_fuel_level = 1.0` (the truck leaves with a full tank, as a dispatched truck normally does). Total trip cost then counts fuel bought en route. The response also reports `total_gallons` for the whole trip, so a reviewer can see the fuel actually burned. This is stated in the README and is adjustable per request.
 
@@ -222,7 +222,7 @@ SQLite is enough. PostGIS was considered and rejected: the in-memory grid index 
 |---|---|
 | Stations loaded once into memory at app startup (`AppConfig.ready`) | No DB query per request. |
 | Grid spatial index for stations and route points | Corridor match in milliseconds. |
-| Polyline simplification before matching | Fewer points to process. |
+| Polyline thinning before matching | Fewer points to process. |
 | Route and plan cache (Django cache, locmem by default, Redis optional) | Repeat requests skip OSRM and compute. |
 | Single OSRM call with GeoJSON geometry | No polyline decoding library needed. |
 | `requests.Session` with keep-alive and 10 s timeout | Faster, bounded routing call. |
@@ -234,6 +234,8 @@ SQLite is enough. PostGIS was considered and rejected: the in-memory grid index 
 |---|---|
 | OSRM timeout or 5xx | One retry with short backoff, then 502 with a clear message. |
 | Location not found | 400 naming the input that failed. |
+| No road route between the points | 422. |
+| Nominatim fails during a request | 502, distinct from a bad input. |
 | Location outside USA | 400. Check via gazetteer membership or a USA bounding box for coordinates. |
 | No feasible plan | 422 with the mile range where the gap occurs. |
 | Same start and finish | 200 with zero distance and zero stops. |

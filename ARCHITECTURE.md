@@ -55,7 +55,7 @@ sequenceDiagram
 ```text
 .                               # repo root
 ├── config/                     # Django project
-│   ├── settings.py             # env-driven: OSRM_BASE_URL, CORRIDOR_MILES, CACHE
+│   ├── settings.py             # OSRM_BASE_URL and NOMINATIM_USER_AGENT from env; planner constants
 │   └── urls.py
 ├── stations/                   # data app
 │   ├── models.py               # City, FuelStation
@@ -66,18 +66,18 @@ sequenceDiagram
 │   ├── normalize.py            # city name keys shared by import and request geocoding
 │   └── index.py                # station_index(): lazy, process-wide StationIndex
 ├── planner/                    # domain logic, no Django imports
-│   ├── geo.py                  # haversine, simplify, point-to-segment distance
-│   ├── index.py                # StationIndex and RouteIndex (lat/lon grid)
-│   ├── corridor.py             # match stations to route, mile markers
+│   ├── geo.py                  # haversine, thin (with mile markers), point-to-segment distance
+│   ├── index.py                # StationIndex (lat/lon grid)
+│   ├── corridor.py             # match stations to route via a grid of route vertices
 │   ├── optimizer.py            # greedy fuel-stop planner
 │   └── types.py                # dataclasses: Station, Route, Stop, Plan
 ├── routing/
 │   ├── osrm.py                 # single-call OSRM client, timeout, retry
-│   └── geocode.py              # gazetteer lookup, Nominatim fallback
+│   └── geocode.py              # resolve(): City table, Nominatim fallback, US bounds check
 ├── api/
-│   ├── serializers.py          # input validation, output shape
+│   ├── serializers.py          # input validation
 │   ├── views.py                # RoutePlanView, RouteMapView, health
-│   ├── services.py             # orchestrates geocode → route → match → plan, caching
+│   ├── services.py             # orchestrates geocode → route → match → plan, response shape, caching
 │   └── templates/map.html      # Leaflet map
 ├── tests/
 │   ├── unit/                   # optimiser, corridor, importer, geo
@@ -99,10 +99,10 @@ sequenceDiagram
 | `StationIndex` | In-memory spatial index of ~6.6k stations | Loaded lazily by `stations.index.station_index()` (about 60 ms), since Django advises against DB access in `AppConfig.ready()`. Grid of 0.25° cells. Lookup by bounding box in O(cells). |
 | `geocode.resolve()` | Turn input into coordinates | `"City, ST"` hits the `City` table. Coordinates are validated against a USA bounding box. Nominatim only if the city is missing. |
 | `osrm.get_route()` | The only per-request external call | `overview=full&geometries=geojson`, `requests.Session`, 10 s timeout, one retry. |
-| `corridor.match()` | Find stations near the route | Simplifies the polyline, builds a grid of route vertices, computes point-to-segment distance, keeps stations within `CORRIDOR_MILES`. |
+| `corridor.match()` | Find stations near the route | Takes the thinned route, builds a grid of route vertices, computes point-to-segment distance next to each station's nearest vertex, keeps stations within `CORRIDOR_MILES`. |
 | `optimizer.plan()` | Choose stops and quantities | Greedy gas-station algorithm over mile markers. Pure function, easy to test. |
 | `services.plan_route()` | Orchestration and caching | Cache key on rounded coordinates. Records `routing_calls` and `compute_ms` in `meta`. |
-| `RoutePlanView` | HTTP layer | DRF `APIView`, serializer validation, maps domain errors to 400, 422, 502. |
+| `RoutePlanView` | HTTP layer | DRF `APIView`, serializer validation, maps domain errors: `LocationError` 400; `InfeasibleRoute`, `RouteNotFound` 422; `RoutingError`, `GeocodingUnavailable` 502. |
 | `RouteMapView` | HTML map | Renders `map.html` with the plan's GeoJSON. Reuses the cache, so no extra routing call. |
 
 ## 5. Layering rules
@@ -139,23 +139,23 @@ flowchart LR
 
 | Setting | Default | Purpose |
 |---|---|---|
-| `OSRM_BASE_URL` | `https://router.project-osrm.org` | Swap to a self-hosted OSRM. |
+| `OSRM_BASE_URL` (env) | `https://router.project-osrm.org` | Swap to a self-hosted OSRM. |
 | `VEHICLE_RANGE_MILES` | `500` | Max distance per tank. |
 | `VEHICLE_MPG` | `10` | Fuel economy. |
 | `CORRIDOR_MILES` | `5` | Max distance from route for a station to count. |
-| `ROUTE_SIMPLIFY_MILES` | `0.5` | Douglas-Peucker tolerance. |
+| `ROUTE_SPACING_MILES` | `0.5` | Spacing of kept route points; also the max distance of the thinned line from the road. |
 | `CACHE_BACKEND` | locmem | Set to Redis for multi-process deployments. |
 | `CACHE_TTL_SECONDS` | `86400` | Route and plan cache lifetime. |
-| `NOMINATIM_USER_AGENT` | required if fallback enabled | Nominatim usage policy. |
+| `NOMINATIM_USER_AGENT` (env) | empty: fallback off | Nominatim usage policy. Needed by `load_fuel_stations --nominatim` and for request-time fallback. |
 
 ## 8. Performance budget (coast-to-coast request, cold)
 
 | Step | Budget |
 |---|---|
 | Input validation and geocoding (offline) | < 5 ms |
-| OSRM call | 300 to 1,000 ms (external) |
-| Polyline simplification and mile markers | < 30 ms |
-| Corridor matching | < 50 ms |
+| OSRM call | 300 to 1,000 ms (external; measured 0.7 to 3.7 s on the public demo) |
+| Polyline thinning and mile markers | < 30 ms (measured about 11 ms) |
+| Corridor matching | < 50 ms (measured about 19 ms) |
 | Optimisation | < 5 ms |
 | Serialisation | < 20 ms |
 | **Server compute total** | **< 150 ms** |
