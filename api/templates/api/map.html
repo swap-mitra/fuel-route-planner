@@ -65,7 +65,8 @@
           integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script>
     const plan = JSON.parse(document.getElementById("plan").textContent);
-    const usd = (n) => n.toLocaleString("en-US", { style: "currency", currency: "USD" });
+    const usd = (n, digits = 2) => n.toLocaleString("en-US",
+      { style: "currency", currency: "USD", minimumFractionDigits: digits });
     const num = (n, digits) => n.toLocaleString("en-US", { maximumFractionDigits: digits });
     const label = (loc) => typeof loc.query === "string" ? loc.query : `${loc.lat}, ${loc.lon}`;
     const text = (id, value) => { document.getElementById(id).textContent = value; };
@@ -119,7 +120,7 @@
     plan.fuel_stops.forEach((s, i) => {
       const details = [
         `${s.address}, ${s.city}, ${s.state}`,
-        `Mile ${num(s.mile_marker, 0)} · ${usd(s.price_per_gallon)}/gal`,
+        `Mile ${num(s.mile_marker, 0)} · ${usd(s.price_per_gallon, 3)}/gal`,
         `${num(s.gallons_purchased, 1)} gal · ${usd(s.cost)}`,
       ];
       const marker = pin(String(i + 1), "#d9480f", s.lat, s.lon, popup(s.name, ...details));
