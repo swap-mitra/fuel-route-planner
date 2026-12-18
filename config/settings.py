@@ -136,3 +136,9 @@ NOMINATIM_USER_AGENT = os.environ.get("NOMINATIM_USER_AGENT", "")
 
 # Routing. The public OSRM demo needs no key; point this at a self-hosted OSRM for an SLA.
 OSRM_BASE_URL = os.environ.get("OSRM_BASE_URL", "https://router.project-osrm.org").rstrip("/")
+
+# Vehicle and route planning. Range and economy come from the brief.
+VEHICLE_RANGE_MILES = 500
+VEHICLE_MPG = 10
+CORRIDOR_MILES = 5  # how far off the route a station may be and still count
+ROUTE_SPACING_MILES = 0.5  # route points kept this far apart; the line stays this close
