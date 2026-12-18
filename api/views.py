@@ -59,7 +59,15 @@ def route_map(request):
     code, result = _plan(body.validated_data)
     if code != status.HTTP_200_OK:
         return render(request, "api/map.html", {"error": result["detail"]}, status=code)
-    return render(request, "api/map.html", {"plan": result})
+    return render(
+        request,
+        "api/map.html",
+        {
+            "plan": result,
+            "start_label": location_param(body.validated_data["start"]),
+            "finish_label": location_param(body.validated_data["finish"]),
+        },
+    )
 
 
 class HealthView(APIView):

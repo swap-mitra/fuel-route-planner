@@ -171,6 +171,10 @@ def test_map_page_reuses_the_cached_route(world):
     assert page.status_code == 200
     assert len(responses.calls) == 1  # the map cost no routing call
     assert b'id="plan"' in page.content and b"leaflet" in page.content
+    # The summary is in the HTML itself, so it shows where scripts do not run.
+    html = page.content.decode()
+    assert "Dallas, TX to Chicago, IL" in html
+    assert "S2" in html and "$3.000/gal" in html
 
 
 @responses.activate
